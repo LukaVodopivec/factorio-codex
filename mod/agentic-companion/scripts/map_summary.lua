@@ -915,10 +915,80 @@ local function product_matches(node, ingredient, fuel_only)
   return false
 end
 
+-- Fluid provenance follows exact boxes, not entity adjacency. A generator
+-- consumes fluid but its one native box can also pass it on. Carry the
+-- intersection of filter temperatures back to a producer; stored contents
+-- and electrical membership never produce material. Each node/product/edge
+-- spends one work item, including cycles and alternative temperature paths.
+local function fluid_proven(F, owner, start_id, budget, ingredient)
+  local W = owner.walk
+  if not W then
+    local start = F.node_by_id[start_id]
+    W = { queue = { { id = start_id, box = start._fluid_input or 1 } }, head = 1, seen = {} }
+    owner.walk = W
+  end
+  while budget.left > 0 do
+    budget.left = budget.left - 1
+    local current = W.current
+    if W.phase == "edges" then
+      local edge = (F.edges_of[current.id] or {})[W.index]
+      if not edge then W.phase = nil
+      else
+        W.index = W.index + 1
+        if edge.kind == "fluid_connection" and edge.to == current.id and edge.to_fluidbox == current.box then
+          W.queue[#W.queue + 1] = { id = edge.from, box = edge.from_fluidbox,
+            minimum = current.minimum, maximum = current.maximum }
+        end
+      end
+    elseif W.phase == "products" then
+      local product = (F.node_by_id[current.id].products or {})[W.index]
+      if not product then W.phase = nil
+      else
+        W.index = W.index + 1
+        if product.type == "fluid" and product.name == ingredient.name and type(product.temperature) == "number"
+          and (not current.minimum or product.temperature >= current.minimum)
+          and (not current.maximum or product.temperature <= current.maximum) then
+          owner.walk = nil
+          return true, true
+        end
+      end
+    else
+      current = W.queue[W.head]
+      if not current then owner.walk = nil; return true, false end
+      W.head, W.current = W.head + 1, current
+      local node = F.node_by_id[current.id]
+      local box = node and node._fluid_boxes and node._fluid_boxes[current.box]
+      if node and node._unit and node._fluid_supported and node._fluid_connections_complete and box
+        and (not box.filter or box.filter == ingredient.name) and (not box.name or box.name == ingredient.name) then
+        local minimum = math.max(current.minimum or -math.huge, box.minimum_temperature or -math.huge)
+        local maximum = math.min(current.maximum or math.huge, box.maximum_temperature or math.huge)
+        local key = current.id .. ":" .. current.box .. string.format(":%.17g:%.17g", minimum, maximum)
+        if minimum <= maximum and (not box.temperature or box.temperature >= minimum and box.temperature <= maximum)
+          and not W.seen[key] then
+          W.seen[key] = true
+          current.minimum = minimum ~= -math.huge and minimum or nil
+          current.maximum = maximum ~= math.huge and maximum or nil
+          if current.id ~= start_id and (node.role == "source" or node.role == "processor") then
+            -- A boiler's input is not its output. Transformation remains a
+            -- boundary even when both boxes name the same fluid.
+            if current.box == (node._fluid_output or 1) then W.phase, W.index = "products", 1 end
+          elseif current.id == start_id or node.type == "generator" or node.role == "transport" or node.role == "buffer" then
+            W.phase, W.index = "edges", 1
+          end
+        end
+      end
+    end
+  end
+  return false
+end
+
 -- A walk lives beside its caller's phase in the saved job. Seeding a
 -- queue, visiting a node, testing a product and expanding one adjacency
 -- entry each spend one work item; no graph-sized operation precedes a yield.
 local function graph_walk(F, owner, kind, start_id, budget, ingredient, fuel_only)
+  if kind == "upstream_proven" and not fuel_only and ingredient.type == "fluid" then
+    return fluid_proven(F, owner, start_id, budget, ingredient)
+  end
   local W = owner.walk
   if not W then
     W = { kind = kind, start = start_id, ingredient = ingredient, fuel_only = fuel_only,

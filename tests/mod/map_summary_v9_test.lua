@@ -1338,7 +1338,7 @@ do
     end
     e.fluidbox.get_fluid_segment_contents = function(index)
       if boxes[index].production_type == "output" then return nil end
-      local fluid = boxes[index].fluid
+      local fluid = e.fluidbox[index]
       return fluid and { [fluid.name] = fluid.amount } or {}
     end
     e.fluidbox.get_pipe_connections = function(index) return links[index] end
@@ -1382,6 +1382,135 @@ do
     and summary.factory.material_flow.components[1].node_count == 4
     and not canonical(summary.factory.material_flow.diagnostics):find("fluid_native_evidence_unproven", 1, true),
     "boiler, pipe and engine join one native fluid component with a boiler steam product")
+  do
+    local inline, il = entity("generator", 7, { { production_type = "input", filter = { name = "vapor" } } },
+      { burns_fluid = false, effectivity = 1, maximum_temperature = 165 })
+    link(generator, gl, 1, inline, il, 1)
+    surface.find_entities_filtered = function(filter)
+      return filter.type == "resource" and {} or { inline, generator, pipe, boiler, source }
+    end
+    local connected = summarize({}).factory.material_flow
+    local exact = false
+    for _, edge in ipairs(connected.edges) do
+      if edge.kind == "fluid_connection" and edge.from_fluidbox == 1 and edge.to_fluidbox == 1 then
+        for _, node in ipairs(connected.nodes) do
+          if node.id == edge.to and node.position.x == inline.position.x then exact = true end
+        end
+      end
+    end
+    check(exact and #connected.edges == 4, "a second inline generator has an exact native fluid connection")
+    local function unresolved()
+      -- Public details keep only one blocker per site: a relationship or
+      -- readiness row can hide the material row. Observe the actual job's
+      -- located analysis rows before that presentation compaction.
+      local job = require("scripts.map_summary").summary_job
+      local state, result, steps, missing = job.start({}), nil, 0, false
+      repeat
+        result = job.step(state, { left = 1 })
+        steps = steps + 1
+        assert(steps < 20000, "inline fluid analysis did not finish")
+        for _, row in ipairs(state.flow and state.flow.current and state.flow.current.rows or {}) do
+          if row.position.x == inline.position.x and row.reason == "material_input_provenance_unresolved:fluid:vapor" then
+            missing = true
+          end
+        end
+      until result
+      for _, node in ipairs(state.flow.nodes) do
+        if node.position.x == inline.position.x then
+          assert(node._fluid_supported and node.ingredients[1].name == "vapor", "inline fixture must retain its fluid ingredient")
+          return missing
+        end
+      end
+      error("inline fixture disappeared")
+    end
+    check(not unresolved(), "an inline generator traces vapor provenance through the first generator to the boiler")
+    local middle_box, end_box = generator.fluidbox.get_prototype(1), inline.fluidbox.get_prototype(1)
+    local get_connections = generator.fluidbox.get_pipe_connections
+    local incoming, outgoing = gl[1][1], pl[1][2]
+    local negatives = {
+      { "stored vapor and shared electricity without an upstream pipe", function()
+        gl[1][1], pl[1][2] = nil, nil
+        generator.fluidbox[1] = { name = "vapor", amount = 100, temperature = 165 }
+        inline.fluidbox[1] = { name = "vapor", amount = 100, temperature = 165 }
+        generator.electric_network_id, inline.electric_network_id = 12, 12
+      end },
+      { "incompatible fluid in the pass-through box", function() middle_box.filter.name = "aqua" end },
+      { "incompatible stored fluid in the pass-through box", function()
+        generator.fluidbox[1] = { name = "aqua", amount = 100, temperature = 165 }
+      end },
+      { "downstream temperature above the boiler output", function() end_box.minimum_temperature = 180 end },
+      { "intermediate temperature above the boiler output", function() middle_box.minimum_temperature = 180 end },
+      { "stored pass-through fluid below the downstream minimum", function()
+        generator.fluidbox[1] = { name = "vapor", amount = 100, temperature = 100 }
+        end_box.minimum_temperature = 150
+      end },
+      { "pipe temperature below the boiler output", function() pipe.fluidbox.get_prototype(1).maximum_temperature = 160 end },
+      { "unsupported generator", function() generator.prototype.burns_fluid = true end },
+      { "unreadable generator relationships", function()
+        generator.fluidbox.get_pipe_connections = function() error("native read failed") end
+      end },
+      { "foreign-force intermediate generator", function() generator.force = foreign_force end },
+      { "unproven target box", function() gl[1][2].target_fluidbox_index = 2 end },
+      { "boiler input cannot stand in for its product box", function()
+        boiler.fluidbox.get_prototype(1).filter.name = "vapor"
+        bl[1][2], bl[2][1] = bl[2][1], nil
+        pl[1][1].target_fluidbox_index = 1
+      end },
+    }
+    for _, case in ipairs(negatives) do
+      case[2]()
+      check(unresolved(), case[1] .. " cannot prove inline generator provenance")
+      gl[1][1], pl[1][2] = incoming, outgoing
+      generator.fluidbox[1], inline.fluidbox[1] = nil, nil
+      generator.electric_network_id, inline.electric_network_id = nil, nil
+      middle_box.filter.name = "vapor"
+      middle_box.minimum_temperature, end_box.minimum_temperature = nil, nil
+      pipe.fluidbox.get_prototype(1).maximum_temperature = nil
+      generator.prototype.burns_fluid, generator.force = false, force
+      generator.fluidbox.get_pipe_connections = get_connections
+      gl[1][2].target_fluidbox_index = 1
+      if bl[1][2] then bl[2][1], bl[1][2] = bl[1][2], nil end
+      boiler.fluidbox.get_prototype(1).filter.name = "aqua"
+      pl[1][1].target_fluidbox_index = 2
+    end
+    local bypass, bypass_links = entity("pipe-to-ground", 8, { { production_type = "none" } })
+    link(boiler, bl, 2, bypass, bypass_links, 1)
+    link(bypass, bypass_links, 1, generator, gl, 1)
+    pipe.fluidbox.get_prototype(1).maximum_temperature = 160
+    surface.find_entities_filtered = function(filter)
+      return filter.type == "resource" and {} or { inline, generator, pipe, bypass, boiler, source }
+    end
+    check(not unresolved(), "an incompatible branch cannot hide an alternative compatible boiler path")
+    pipe.fluidbox.get_prototype(1).maximum_temperature = nil
+    bl[2][2], gl[1][3] = nil, nil
+    surface.find_entities_filtered = function(filter)
+      return filter.type == "resource" and {} or { inline, generator, pipe, boiler, source }
+    end
+    local outputs = {}
+    for _, work in ipairs({ 1, 7, 600 }) do
+      storage = {}
+      local job = require("scripts.map_summary").summary_job
+      local state, result, steps = job.start({}), nil, 0
+      repeat
+        result = job.step(state, { left = work })
+        steps = steps + 1
+        assert(steps < 20000, "inline fluid provenance did not finish")
+      until result
+      outputs[#outputs + 1] = canonical(result)
+    end
+    check(outputs[1] == outputs[2] and outputs[2] == outputs[3],
+      "inline fluid provenance yields deterministically with single-item budgets")
+    il[1][1].flow_direction = "input-output"
+    pl[1][2] = nil
+    generator.fluidbox[1] = { name = "vapor", amount = 100, temperature = 165 }
+    inline.fluidbox[1] = { name = "vapor", amount = 100, temperature = 165 }
+    check(unresolved(), "a reciprocal generator cycle holding vapor has no producer provenance")
+    pl[1][2], generator.fluidbox[1] = outgoing, nil
+    gl[1][#gl[1]] = nil
+    surface.find_entities_filtered = function(filter)
+      return filter.type == "resource" and {} or { generator, pipe, boiler, source }
+    end
+  end
   -- A recipe-merged box reads back as an array of prototypes: unsupported.
   local boiler_prototype = boiler.fluidbox.get_prototype
   boiler.fluidbox.get_prototype = function(index) return { boiler_prototype(1), boiler_prototype(2) } end

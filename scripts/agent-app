@@ -19,7 +19,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-NATIVE_NODE_VERSION = "v22.23.2"
+NATIVE_NODE_VERSION = "v22.23.5"
 VERIFICATION_BASE_PATH = "/usr/local/bin:/usr/bin:/bin"
 DEPENDENCY_DESCRIPTORS = ("package.json", "package-lock.json")
 REQUIRED_PATHS = (

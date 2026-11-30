@@ -48,6 +48,18 @@
 - Mod actions never use the cursor, open a GUI, or pass the player to
   `set_tiles`, `put`, `take`, or `copy_settings`: that would start a human player's
   takeover hold or fill their undo queue.
+- Debug and validation runs start a fresh game on the comparison seed
+  (`server create <run-dir> --seed 747930220`), never a resumed save, and
+  record the seed in `supervision.json`, so runs stay comparable across
+  releases. Change the seed only on the owner's request.
+- A release bump changes the version only in the identity files the previous
+  release commit touched (`git show --name-only --format= <commit>`), never by
+  a repo-wide replace; in `package-lock.json` only the package's own three
+  version lines change.
+- This repository is public with rewritten history. Branch from `origin/main`
+  and push only `main`; never push branches that carry pre-rewrite history,
+  and keep personal names, network details and private tool names out of
+  commits and docs.
 - Use Node 22 and Factorio 2.0.x. Land changes on a clean `main` with the
   offline suite passing; live gameplay validation requires an installed
   Factorio game.
